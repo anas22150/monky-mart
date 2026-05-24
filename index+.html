@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes, viewport-fit=cover">
+    <title>🎮 لعبة تعاونية - ساعد أصدقاءك</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; }
+        body {
+            background: linear-gradient(145deg, #1a472a, #0e2a1a);
+            font-family: 'Segoe UI', system-ui, sans-serif;
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 10px;
+        }
+        .game-wrapper {
+            background: rgba(0,0,0,0.5);
+            border-radius: 48px;
+            padding: 15px;
+            backdrop-filter: blur(8px);
+            width: 100%;
+            max-width: 900px;
+        }
+        canvas {
+            background: #5d8c48;
+            border-radius: 24px;
+            box-shadow: 0 8px 20px black;
+            display: block;
+            margin: 0 auto;
+            width: 100%;
+            height: auto;
+            touch-action: none;
+        }
+        .info-panel {
+            display: flex;
+            justify-content: space-between;
+            background: #1e2a1ecc;
+            padding: 10px 20px;
+            border-radius: 60px;
+            margin-bottom: 15px;
+            color: #ffefb9;
+            gap: 15px;
+            flex-wrap: wrap;
+        }
+        .score-box, .room-box {
+            background: #00000066;
+            padding: 6px 18px;
+            border-radius: 40px;
+            font-weight: bold;
+        }
+        button {
+            background: #f39c12;
+            border: none;
+            padding: 6px 16px;
+            border-radius: 40px;
+            font-weight: bold;
+            cursor: pointer;
+            font-family: inherit;
+        }
+        .chat-box {
+            background: #1e2a1ecc;
+            border-radius: 60px;
+            margin-top: 15px;
+            padding: 10px;
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+        .chat-input {
+            flex: 1;
+            padding: 8px;
+            border-radius: 40px;
+            border: none;
+            font-family: inherit;
+        }
+        .messages {
+            background: #00000055;
+            border-radius: 30px;
+            padding: 8px;
+            height: 100px;
+            overflow-y: auto;
+            font-size: 0.8rem;
+            margin-top: 10px;
+        }
+        .help-btn, #helpBtn {
+            background: #e67e22;
+        }
+        @media (max-width: 600px) {
+            .info-panel { font-size: 0.8rem; }
+            button { font-size: 0.7rem; padding: 4px 12px; }
+            .chat-input { font-size: 0.8rem; }
+        }
+    </style>
+    <script src="/socket.io/socket.io.js"></script>
+</head>
+<body>
+<div class="game-wrapper">
+    <div class="info-panel">
+        <div class="score-box">💰 نقاطي: <span id="myScore">0</span></div>
+        <div class="room-box">🏠 الغرفة: <span id="roomIdDisplay">---</span></div>
+        <button id="copyRoomBtn">📋 نسخ رابط الغرفة</button>
+    </div>
+    <canvas id="gameCanvas" width="800" height="500" style="width:100%; height:auto; max-width:800px; aspect-ratio:800/500"></canvas>
+    <div class="chat-box">
+        <input type="text" id="chatInput" class="chat-input" placeholder="اكتب رسالة...">
+        <button id="sendChat">📨 إرسال</button>
+        <button id="collectCoinBtn" class="help-btn">🪙 اجمع نقطة (+10)</button>
+        <button id="helpBtn">🤝 إرسال نقود للمختار</button>
+    </div>
+    <div class="messages" id="messagesList"></div>
+    <div style="margin-top: 10px; text-align: center; font-size:0.7rem;">
+        👆 اضغط على لاعب آخر لتحديده ثم اضغط "إرسال نقود"
+    </div>
+</div>
+
+<script>
+    const socket = io();
+    let ctx, canvas;
+    let players = new Map();
+    let localPlayer = { id: null, name: '', score: 0, x: 200, y: 200, color: '#FFD966' };
+    let selectedPlayerId = null;
+    let roomId = null;
+    let keys = { w: false, s: false, a: false, d: false };
+    let moveInterval = null;
+
+    const myScoreSpan = document.getElementById('myScore');
+    const roomIdSpan = document.getElementById('roomIdDisplay');
+    const copyRoomBtn = document.getElementById('copyRoomBtn');
+    const chatInput = document.getElementById('chatInput');
+    const sendChatBtn = document.getElementById('sendChat');
+    const collectCoinBtn = document.getElementById('collectCoinBtn');
+    const messagesDiv = document.getElementById('messagesList');
+    const helpBtn = document.getElementById('helpBtn');
+
+    let playerName = prompt("أدخل اسمك:", "لاعب" + Math.floor(Math.random()*1000));
+    if (!playerName) playerName = "ضيف";
+    let room = prompt("أدخل رمز الغرفة (اتركه فارغاً لإنشاء جديدة):", "");
+    if (!room) room = "room_" + Math.random().toString(36).substring(2, 6);
+    roomId = room;
+    roomIdSpan.innerText = room;
+    socket.emit('join_room', { roomId: room, name: playerName });
+
+    socket.on('room_joined', (data) => {
+        data.players.forEach(p => {
+            players.set(p.id, p);
+            if (p.id === socket.id) {
+                localPlayer.id = p.id;
+                localPlayer.name = p.name;
+                localPlayer.color = p.color;
+                localPlayer.x = p.x;
+                localPlayer.y = p.y;
+                localPlayer.score = p.score;
+                myScoreSpan.innerText = localPlayer.score;
+            }
+        });
+        startCanvasAndMovement();
+    });
+
+    socket.on('player_joined', (player) => {
+        players.set(player.id, player);
+        addMessage(`🟢 ${player.name} انضم إلى الغرفة`);
+    });
+
+    socket.on('player_left', (id) => {
+        const p = players.get(id);
+        if (p) addMessage(`🔴 ${p.name} غادر الغرفة`);
+        players.delete(id);
+    });
+
+    socket.on('player_moved', ({ id, x, y }) => {
+        if (players.has(id)) {
+            players.get(id).x = x;
+            players.get(id).y = y;
+        }
+    });
+
+    socket.on('score_update', ({ id, score }) => {
+        if (id === socket.id) {
+            localPlayer.score = score;
+            myScoreSpan.innerText = score;
+        }
+        if (players.has(id)) players.get(id).score = score;
+    });
+
+    socket.on('help_sent', (data) => {
+        if (data.success) addMessage(`✅ تم إرسال ${data.amount} نقطة!`);
+        else alert(data.message);
+    });
+
+    socket.on('help_received', (data) => {
+        addMessage(`🎁 ${data.from} أرسل ${data.amount} نقطة إلى ${data.to}`);
+    });
+
+    socket.on('chat_message', ({ name, msg }) => {
+        addMessage(`💬 ${name}: ${msg}`);
+    });
+
+    function addMessage(text) {
+        const div = document.createElement('div');
+        div.innerText = text;
+        messagesDiv.appendChild(div);
+        messagesDiv.scrollTop = messagesDiv.scrollHeight;
+        setTimeout(() => {
+            if (messagesDiv.children.length > 30) messagesDiv.removeChild(messagesDiv.children[0]);
+        }, 100);
+    }
+
+    function drawGame() {
+        if (!ctx) return;
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = '#5d8c48';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.strokeStyle = '#7ca85a';
+        for (let i=0; i<canvas.width; i+=50) {
+            ctx.beginPath(); ctx.moveTo(i,0); ctx.lineTo(i,canvas.height); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(0,i%canvas.height); ctx.lineTo(canvas.width,i%canvas.height); ctx.stroke();
+        }
+        for (let [id, p] of players.entries()) {
+            if (id === socket.id) continue;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, 18, 0, Math.PI*2);
+            ctx.fillStyle = p.color;
+            ctx.fill();
+            ctx.fillStyle = '#000';
+            ctx.font = 'bold 12px Arial';
+            ctx.fillText(p.name, p.x - 20, p.y - 20);
+            ctx.fillStyle = '#ffdd99';
+            ctx.font = 'bold 11px Arial';
+            ctx.fillText(`💰 ${p.score}`, p.x - 18, p.y + 25);
+            if (selectedPlayerId === id) {
+                ctx.strokeStyle = 'gold';
+                ctx.lineWidth = 3;
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, 22, 0, Math.PI*2);
+                ctx.stroke();
+            }
+        }
+        ctx.beginPath();
+        ctx.arc(localPlayer.x, localPlayer.y, 20, 0, Math.PI*2);
+        ctx.fillStyle = localPlayer.color;
+        ctx.fill();
+        ctx.fillStyle = '#FFF';
+        ctx.font = 'bold 14px Arial';
+        ctx.fillText(localPlayer.name, localPlayer.x - 25, localPlayer.y - 25);
+        ctx.fillStyle = '#ffdd99';
+        ctx.font = 'bold 12px Arial';
+        ctx.fillText(`💰 ${localPlayer.score}`, localPlayer.x - 18, localPlayer.y + 28);
+        ctx.strokeStyle = 'white';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+    }
+
+    function updateMovement() {
+        let dx = 0, dy = 0;
+        if (keys.w) dy -= 4;
+        if (keys.s) dy += 4;
+        if (keys.a) dx -= 4;
+        if (keys.d) dx += 4;
+        if (dx !== 0 || dy !== 0) {
+            localPlayer.x = Math.min(Math.max(localPlayer.x + dx, 30), canvas.width - 30);
+            localPlayer.y = Math.min(Math.max(localPlayer.y + dy, 30), canvas.height - 30);
+            socket.emit('move', { x: localPlayer.x, y: localPlayer.y });
+        }
+    }
+
+    function handleCanvasClick(e) {
+        const rect = canvas.getBoundingClientRect();
+        const scaleX = canvas.width / rect.width;
+        const scaleY = canvas.height / rect.height;
+        let clientX, clientY;
+        if (e.touches) {
+            clientX = e.touches[0].clientX;
+            clientY = e.touches[0].clientY;
+            e.preventDefault();
+        } else {
+            clientX = e.clientX;
+            clientY = e.clientY;
+        }
+        const clickX = (clientX - rect.left) * scaleX;
+        const clickY = (clientY - rect.top) * scaleY;
+        let closest = null;
+        let minDist = 40;
+        for (let [id, p] of players.entries()) {
+            if (id === socket.id) continue;
+            const dist = Math.hypot(clickX - p.x, clickY - p.y);
+            if (dist < minDist) {
+                minDist = dist;
+                closest = id;
+            }
+        }
+        if (closest) {
+            selectedPlayerId = closest;
+            addMessage(`🎯 تم اختيار ${players.get(closest).name} للمساعدة`);
+        } else {
+            selectedPlayerId = null;
+        }
+    }
+
+    function sendHelp() {
+        if (!selectedPlayerId) {
+            alert('اضغط على لاعب آخر لاختياره أولاً');
+            return;
+        }
+        const amount = prompt('كم نقطة تريد إرسالها؟', '10');
+        if (amount && !isNaN(amount) && parseInt(amount) > 0) {
+            socket.emit('help', { targetId: selectedPlayerId, amount: parseInt(amount) });
+        }
+    }
+
+    function collectCoin() {
+        socket.emit('collect_coin');
+    }
+
+    function sendChat() {
+        const msg = chatInput.value.trim();
+        if (msg) {
+            socket.emit('chat', msg);
+            chatInput.value = '';
+        }
+    }
+
+    function copyRoomLink() {
+        const url = window.location.href.split('?')[0] + '?room=' + roomId;
+        navigator.clipboard.writeText(url);
+        alert('تم نسخ رابط الغرفة: ' + url);
+    }
+
+    window.addEventListener('keydown', (e) => {
+        const key = e.key;
+        if (key === 'w') keys.w = true;
+        if (key === 's') keys.s = true;
+        if (key === 'a') keys.a = true;
+        if (key === 'd') keys.d = true;
+    });
+    window.addEventListener('keyup', (e) => {
+        if (e.key === 'w') keys.w = false;
+        if (e.key === 's') keys.s = false;
+        if (e.key === 'a') keys.a = false;
+        if (e.key === 'd') keys.d = false;
+    });
+
+    function startCanvasAndMovement() {
+        canvas = document.getElementById('gameCanvas');
+        ctx = canvas.getContext('2d');
+        canvas.addEventListener('click', handleCanvasClick);
+        canvas.addEventListener('touchstart', (e) => { e.preventDefault(); handleCanvasClick(e); });
+        if (moveInterval) clearInterval(moveInterval);
+        moveInterval = setInterval(() => {
+            if (canvas) updateMovement();
+        }, 40);
+        function animate() { drawGame(); requestAnimationFrame(animate); }
+        animate();
+    }
+
+    collectCoinBtn.onclick = collectCoin;
+    sendChatBtn.onclick = sendChat;
+    copyRoomBtn.onclick = copyRoomLink;
+    helpBtn.onclick = sendHelp;
+    chatInput.addEventListener('keypress', (e) => { if (e.key === 'Enter') sendChat(); });
+</script>
+</body>
+</html>
